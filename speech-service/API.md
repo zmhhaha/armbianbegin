@@ -48,6 +48,10 @@ K8s Pod 未启用 `privileged`，但 root 引导阶段需要 `SYS_ADMIN` 和 `SE
 
 模型必须匹配管理员固定别名。`voice`必须是当前已启用且校验成功的ID；省略时采用`SPEECH_VOICE`，明确传入未知、未启用或null音色返回422，绝不静默改用默认声线。输入限64KiB JSON、2000字符/16KiB文本、速度0.5–2.0；输出为完整、非全零PCM16 WAV，限32MiB/300秒，带准确Content-Length，不压缩、不重定向。K8s Service 对内使用80端口，Pod监听8092；实验时直接访问Pod或回环服务才使用`:8092/v1`。
 
+`POST /v1/audio/speech/plan`使用相同的请求体和 Bearer 鉴权，只执行当前实例的 CPU 时长规划。完成后返回 HTTP 200，包含 `input_sha256`、`admissible` 和 `inference_started: false`。没有符合现行档位规则的方案时，响应另含 `code: "speech_duration_profile_unsupported"`。规划和合成共用文本前端，前端忙时返回 429。
+
+合成入口在波形推理开始前遇到相同的确定性档位拒绝时返回 HTTP 422。响应的 `error` 对象包含 `code: "speech_duration_profile_unsupported"`、`message`、`input_sha256` 和 `inference_started: false`。两种响应的摘要均采用规范化字段 `model`、`input`、`voice`、`speed`（浮点值）和 `response_format`，默认值先补齐，再按键排序、紧凑序列化为 UTF-8 JSON 后取 SHA-256。客户端可以将摘要与当前请求核对。规划回执仅描述本次请求，历史执行状态另行核查。
+
 `GET /v1/voices`同样需要Bearer鉴权；未Ready返回503，不执行合成。八音色全部启用并校验成功时返回：
 
 ```json

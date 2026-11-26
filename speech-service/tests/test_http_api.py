@@ -2,6 +2,7 @@
 import asyncio
 from contextlib import contextmanager
 from dataclasses import replace
+import hashlib
 import importlib.util
 import io
 import json
@@ -21,6 +22,7 @@ import wave
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from speech_service import SpeechApplication, SpeechSettings
+from speech_service.npu_planner import NpuDurationProfileUnsupported, NpuPlanningBudgetExceeded
 
 
 def wav_bytes(frames=2400, rate=24000, channels=1, level=1000):
@@ -49,11 +51,16 @@ class Backend:
                  voices=("fixture-voice",)):
         self.started = threading.Event()
         self.release = threading.Event()
+        self.plan_started = threading.Event()
+        self.plan_release = threading.Event()
+        self.plan_release.set()
         if not block:
             self.release.set()
         self.result = wav_bytes() if result is None else result
         self.failure, self.preload_failure = failure, preload_failure
+        self.plan_failure = None
         self.calls = []
+        self.plans = []
         self.running, self.peak = 0, 0
         self.cleaned = False
         self._lock = threading.Lock()
@@ -67,6 +74,14 @@ class Backend:
 
     def voice_catalog(self):
         return self.catalog
+
+    def plan(self, text, *, voice, speed):
+        self.plans.append((text, voice, speed))
+        self.plan_started.set()
+        if not self.plan_release.wait(5):
+            raise RuntimeError("test failed to release planner")
+        if self.plan_failure:
+            raise self.plan_failure
 
     def synthesize(self, text, *, voice, speed):
         with self._lock:
@@ -165,6 +180,7 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
 
     async def asyncTearDown(self):
         self.backend.release.set()
+        self.backend.plan_release.set()
         await self.harness.close()
 
     async def test_complete_wav_and_fixed_backend_arguments(self):
@@ -237,14 +253,77 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.backend.calls, [])
 
     async def test_backend_failure_is_sanitized_and_slot_recovers(self):
-        self.backend.failure = RuntimeError("/private/path fixture-secret document text")
-        status, _, data = await self.harness.request()
-        self.assertEqual(status, 503)
-        self.assertNotIn(b"private", data)
-        self.assertNotIn(b"fixture-secret", data)
+        for error in (RuntimeError("/private/path fixture-secret document text"),
+                      NpuPlanningBudgetExceeded("planning time budget exceeded")):
+            self.backend.failure = error
+            status, _, data = await self.harness.request()
+            self.assertEqual(status, 503)
+            self.assertNotIn(b"private", data)
+            self.assertNotIn(b"fixture-secret", data)
+            self.assertEqual(json.loads(data)["error"], {
+                "code": "speech_backend_failed", "message": "Speech generation failed",
+            })
         self.backend.failure = None
         self.assertEqual((await self.harness.request())[0], 200)
-        self.assertEqual(len(self.backend.calls), 2)
+        self.assertEqual(len(self.backend.calls), 3)
+
+    async def test_duration_profile_rejection_identifies_the_exact_request(self):
+        self.backend.failure = NpuDurationProfileUnsupported("private backend detail")
+        expected_payload = dict(model="fixture-model", input="测试旁白。", voice="fixture-voice",
+                                speed=1.0, response_format="wav")
+        expected_sha256 = hashlib.sha256(json.dumps(expected_payload, ensure_ascii=False,
+                                                    sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+        for body in (payload(speed=1), br'{"model":"fixture-model","input":"\u6d4b\u8bd5\u65c1\u767d\u3002"}'):
+            status, headers, data = await self.harness.request(body)
+            self.assertEqual(status, 422)
+            self.assertEqual(headers[b"content-type"], b"application/json")
+            self.assertEqual(json.loads(data)["error"], {
+                "code": "speech_duration_profile_unsupported",
+                "message": "Speech duration has no approved synthesis profile",
+                "inference_started": False,
+                "input_sha256": expected_sha256,
+            })
+        self.backend.failure = None
+        self.assertEqual((await self.harness.request(payload(speed=1.04)))[0], 200)
+
+    async def test_plan_checks_the_same_request_without_synthesis(self):
+        path = "/v1/audio/speech/plan"
+        self.assertEqual((await self.harness.request(path=path, headers=[]))[0], 401)
+        self.assertEqual((await self.harness.request(payload(voice="unavailable"), path=path))[0], 422)
+        self.assertEqual(self.backend.plans, [])
+        self.backend.plan_failure = NpuDurationProfileUnsupported()
+        status, _, data = await self.harness.request(path=path)
+        failure = json.loads(data)
+        self.assertEqual(status, 200)
+        self.assertEqual(failure["admissible"], False)
+        self.assertEqual(failure["inference_started"], False)
+        self.assertEqual(failure["code"], "speech_duration_profile_unsupported")
+        self.backend.plan_failure = None
+        status, _, data = await self.harness.request(payload(speed=1.04), path=path)
+        plan = json.loads(data)
+        self.assertEqual(status, 200)
+        self.assertEqual(set(plan), {"input_sha256", "admissible", "inference_started"})
+        self.assertEqual(plan["admissible"], True)
+        self.assertEqual(plan["inference_started"], False)
+        self.assertNotEqual(plan["input_sha256"], failure["input_sha256"])
+        self.assertEqual(self.backend.plans, [("测试旁白。", "fixture-voice", 1.0),
+                                             ("测试旁白。", "fixture-voice", 1.04)])
+        self.assertEqual(self.backend.calls, [])
+        self.assertIsNone(self.app._active)
+
+    async def test_plan_shares_frontend_admission_without_queuing_synthesis(self):
+        path = "/v1/audio/speech/plan"
+        self.backend.plan_release.clear()
+        planning = asyncio.create_task(self.harness.request(path=path))
+        try:
+            self.assertTrue(await asyncio.to_thread(self.backend.plan_started.wait, 2))
+            self.assertEqual((await self.harness.request(path=path))[0], 429)
+            self.assertEqual((await self.harness.request())[0], 429)
+            self.assertIsNone(self.app._active)
+        finally:
+            self.backend.plan_release.set()
+        self.assertEqual((await planning)[0], 200)
+        self.assertEqual((await self.harness.request())[0], 200)
 
     async def test_invalid_or_incomplete_audio_is_never_published(self):
         original = wav_bytes()

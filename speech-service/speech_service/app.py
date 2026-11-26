@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import hmac
 import io
 import json
@@ -18,12 +19,14 @@ from time import monotonic
 from typing import Protocol
 import wave
 
+from .npu_planner import NpuDurationProfileUnsupported
 from .settings import SpeechSettings
 
 
 class SpeechBackend(Protocol):
     def preload(self) -> None: ...
     def voice_catalog(self) -> list[dict]: ...
+    def plan(self, text: str, *, voice: str, speed: float) -> None: ...
     def synthesize(self, text: str, *, voice: str, speed: float) -> bytes: ...
     def cleanup(self) -> None: ...
 
@@ -37,8 +40,9 @@ class _BackendFailed(Exception):
 
 
 class _RequestFailed(Exception):
-    def __init__(self, status, code):
+    def __init__(self, status, code, *, input_sha256=None):
         self.status, self.code = status, code
+        self.input_sha256 = input_sha256
 
 
 _MESSAGES = {
@@ -50,6 +54,7 @@ _MESSAGES = {
     "speech_request_too_large": "Speech request is too large",
     "speech_invalid_request": "Invalid speech request",
     "speech_invalid_input": "Invalid speech input",
+    "speech_duration_profile_unsupported": "Speech duration has no approved synthesis profile",
     "speech_unsupported_media": "Unsupported speech request media",
     "speech_invalid_audio": "Speech backend returned invalid audio",
     "speech_backend_failed": "Speech generation failed",
@@ -127,11 +132,13 @@ class SpeechApplication:
         self.settings = settings
         self._backend = backend
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="speech-native")
+        self._planner = ThreadPoolExecutor(max_workers=1, thread_name_prefix="speech-plan")
         self._state_lock = threading.Lock()
         self._ready = False
         self._closing = False
         self._busy = False
         self._active = None
+        self._plan_active = None
         self._voice_ids = frozenset({settings.voice})
         self._catalog = ()
 
@@ -172,6 +179,7 @@ class SpeechApplication:
                     await asyncio.shield(asyncio.wrap_future(self._executor.submit(self._preload)))
                 except Exception:
                     self._executor.shutdown(wait=False, cancel_futures=True)
+                    self._planner.shutdown(wait=False, cancel_futures=True)
                     await send({"type": "lifespan.startup.failed", "message": "Speech backend initialization failed"})
                     return
                 with self._state_lock:
@@ -184,6 +192,7 @@ class SpeechApplication:
                 # task. Shutdown waits honestly; a supervisor may terminate a
                 # stuck process, but this app does not claim the native work died.
                 try:
+                    await asyncio.to_thread(self._planner.shutdown)
                     await asyncio.shield(asyncio.wrap_future(self._executor.submit(self._backend.cleanup)))
                 except Exception:
                     self._executor.shutdown(wait=False, cancel_futures=False)
@@ -209,7 +218,10 @@ class SpeechApplication:
                 path = scope.get("path", "")
                 allowed = b"GET" if path.startswith("/health/") or path == "/v1/voices" else b"POST"
                 headers.append((b"allow", allowed))
-            await self._json(send, error.status, {"error": {"code": error.code, "message": _MESSAGES[error.code]}}, headers)
+            body = {"code": error.code, "message": _MESSAGES[error.code]}
+            if error.input_sha256 is not None:
+                body.update(input_sha256=error.input_sha256, inference_started=False)
+            await self._json(send, error.status, {"error": body}, headers)
         except OSError:
             # ASGI servers may raise on a response to an already disconnected
             # socket. No cancellation or release of native work happens here.
@@ -298,23 +310,34 @@ class SpeechApplication:
             raise _RequestFailed(422, "speech_invalid_input")
         return text, float(speed), voice
 
+    def _input_sha256(self, text, speed, voice):
+        payload = dict(model=self.settings.model, input=text, voice=voice, speed=speed, response_format="wav")
+        raw = json.dumps(payload, ensure_ascii=False, sort_keys=True,
+                         separators=(",", ":"), allow_nan=False).encode("utf-8")
+        return hashlib.sha256(raw).hexdigest()
+
     def _synthesize(self, text, speed, voice):
         try:
-            try:
-                data = self._backend.synthesize(text, voice=voice, speed=speed)
-            except Exception:
-                raise _BackendFailed() from None
+            data = self._backend.synthesize(text, voice=voice, speed=speed)
             return _complete_pcm16(data, self.settings)
         finally:
             with self._state_lock:
                 self._busy = False
 
-    def _admit(self, text, speed, voice):
+    def _admit(self, text, speed, voice, *, plan):
         with self._state_lock:
             if not self._ready or self._closing:
                 raise _RequestFailed(503, "speech_unavailable")
-            if self._busy:
+            # The two executors share the voice-bound frontend. Admission
+            # rejects contention before either executor can queue new work.
+            if self._busy or (self._plan_active is not None and not self._plan_active.done()):
                 raise _RequestFailed(429, "speech_busy")
+            if plan:
+                try:
+                    self._plan_active = self._planner.submit(self._backend.plan, text, voice=voice, speed=speed)
+                except RuntimeError:
+                    raise _RequestFailed(503, "speech_unavailable") from None
+                return self._plan_active
             self._busy = True
             try:
                 self._active = self._executor.submit(self._synthesize, text, speed, voice)
@@ -351,7 +374,7 @@ class SpeechApplication:
             await self._json(send, 200, dict(object="list", model=self.settings.model,
                                            default_voice=self.settings.voice, data=list(self._catalog)))
             return
-        if path != "/v1/audio/speech":
+        if path not in {"/v1/audio/speech", "/v1/audio/speech/plan"}:
             raise _RequestFailed(404, "not_found")
         if method != "POST":
             raise _RequestFailed(405, "method_not_allowed")
@@ -362,7 +385,8 @@ class SpeechApplication:
         if raw is None:
             return
         text, speed, voice = self._payload(raw)
-        native = asyncio.wrap_future(self._admit(text, speed, voice))
+        plan = path.endswith("/plan")
+        native = asyncio.wrap_future(self._admit(text, speed, voice, plan=plan))
         # Retrieve detached failures so a timed-out HTTP task cannot generate an
         # unhandled future traceback containing backend details in server logs.
         native.add_done_callback(lambda completed: None if completed.cancelled() else completed.exception())
@@ -376,11 +400,23 @@ class SpeechApplication:
                 raise _RequestFailed(504, "speech_timeout")
             try:
                 data = native.result()
+            except NpuDurationProfileUnsupported:
+                input_sha256 = self._input_sha256(text, speed, voice)
+                if plan:
+                    await self._json(send, 200, dict(input_sha256=input_sha256, admissible=False,
+                                                     code="speech_duration_profile_unsupported", inference_started=False))
+                    return
+                raise _RequestFailed(422, "speech_duration_profile_unsupported",
+                                     input_sha256=input_sha256) from None
             except _InvalidAudio:
                 raise _RequestFailed(502, "speech_invalid_audio") from None
-            except _BackendFailed:
+            except Exception:
                 raise _RequestFailed(503, "speech_backend_failed") from None
-            await self._respond(send, 200, data, b"audio/wav")
+            if plan:
+                await self._json(send, 200, dict(input_sha256=self._input_sha256(text, speed, voice),
+                                                 admissible=True, inference_started=False))
+            else:
+                await self._respond(send, 200, data, b"audio/wav")
         finally:
             # asyncio.wait never cancels native, even when this request task is
             # cancelled. Only the receive watcher belongs to the HTTP lifetime.

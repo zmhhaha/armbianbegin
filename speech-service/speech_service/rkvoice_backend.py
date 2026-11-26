@@ -6,6 +6,7 @@ that fact from the caller. CPU text preparation and hybrid arithmetic remain.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 import hashlib
 import importlib
 import os
@@ -114,9 +115,8 @@ class RkvoiceKokoroBackend:
         class NpuOnlyBackend(module.KokoroConvOnlyBackend):
             def _iter_planned_segments(self, text, language, speed, cancel):
                 from .npu_planner import PlanLimits, plan_npu_segments
-                # Complete the batch request's CPU plan before yielding its
-                # first segment to the inherited renderer. A rejected short
-                # segment can then move a parent boundary without NPU work.
+                # The pinned batch API plans the entire request in one call.
+                # Duration rejection from this call precedes every render.
                 plan = plan_npu_segments(
                     text,
                     lambda fragment: self._prepare_candidate(fragment, language, speed, cancel),
@@ -205,23 +205,37 @@ class RkvoiceKokoroBackend:
             raise RuntimeError("speech voice catalog is unavailable")
         return [dict(item) for item in self._catalog]
 
-    def synthesize(self, text: str, *, voice: str, speed: float) -> bytes:
+    @contextmanager
+    def _voice_context(self, voice, *, synthesis=False):
         with self._lifecycle_lock:
-            self.last_metadata = None
+            if synthesis:
+                self.last_metadata = None
             if (not self._initialized or self._backend is None
                     or type(voice) is not str or voice not in self._voices):
                 raise RuntimeError("speech backend is unavailable for this voice")
             self._active_voice = voice
             self._active_thread = threading.get_ident()
             try:
-                payload, metadata = self._backend.synthesize(text, language="zh", voice=voice, speed=speed)
-                require_npu_metadata(metadata, text, voice)
-                self.last_metadata = metadata
-                return payload
+                yield self._backend
             finally:
                 # No style remains selected after success or any native failure.
                 self._active_voice = None
                 self._active_thread = None
+
+    def plan(self, text: str, *, voice: str, speed: float) -> None:
+        with self._voice_context(voice) as backend:
+            language, _, _, rate, cancel = backend._request(
+                text, 0, speed, None, {"language": "zh", "voice": voice})
+            # Exhaust exactly the same CPU plan used before the batch renderer.
+            for _ in backend._iter_planned_segments(text, language, rate, cancel):
+                pass
+
+    def synthesize(self, text: str, *, voice: str, speed: float) -> bytes:
+        with self._voice_context(voice, synthesis=True) as backend:
+            payload, metadata = backend.synthesize(text, language="zh", voice=voice, speed=speed)
+            require_npu_metadata(metadata, text, voice)
+            self.last_metadata = metadata
+            return payload
 
     def cleanup(self) -> None:
         with self._lifecycle_lock:

@@ -6,7 +6,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from speech_service.npu_planner import (
-    NpuPlanningBudgetExceeded, NpuPlanningError, PlanLimits, plan_npu_segments,
+    NpuDurationProfileUnsupported, NpuPlanningBudgetExceeded, NpuPlanningError, PlanLimits, plan_npu_segments,
 )
 
 
@@ -109,10 +109,20 @@ class PlannerTests(unittest.TestCase):
                 raise TooLong()
             return prepared(200 if text == self.TEXT[:6] else 181)
 
-        with self.assertRaises(NpuPlanningError):
+        with self.assertRaises(NpuDurationProfileUnsupported):
             for segment in self.plan(self.TEXT, prepare):
                 rendered.append(segment)
         self.assertEqual(rendered, [])
+
+    def test_duration_profile_gap_is_distinct_from_planning_limits(self):
+        with self.assertRaises(NpuDurationProfileUnsupported):
+            self.plan('原稿', lambda _: prepared(179))
+        plan = self.plan('原稿', lambda _: prepared(175))
+        self.assert_coverage('原稿', plan)
+
+        with self.assertRaises(NpuPlanningError) as raised:
+            self.plan('甲', lambda _: (_ for _ in ()).throw(TooLong()))
+        self.assertNotIsInstance(raised.exception, NpuDurationProfileUnsupported)
 
     def test_no_increase_of_snap_guard_even_when_profile_claims_no_fallback(self):
         with self.assertRaisesRegex(NpuPlanningError, 'snap guard'):

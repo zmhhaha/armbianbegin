@@ -27,6 +27,10 @@ class NpuPlanningBudgetExceeded(NpuPlanningError):
     """Planning stopped before rendering because its bounded budget ran out."""
 
 
+class NpuDurationProfileUnsupported(NpuPlanningError):
+    """The input has no approved duration plan within the configured search."""
+
+
 @dataclass(frozen=True)
 class PlanLimits:
     max_prepares: int = 96
@@ -81,6 +85,7 @@ def plan_npu_segments(
     check_cancel = cancel_check or (lambda: None)
     started = clock()
     prepares = steps = 0
+    rejected_duration = False
     cache: OrderedDict = OrderedDict()
     failed: set[tuple[int, int, int]] = set()
 
@@ -90,7 +95,7 @@ def plan_npu_segments(
             raise NpuPlanningBudgetExceeded('NPU planning time budget exceeded')
 
     def candidate(start, end):
-        nonlocal prepares
+        nonlocal prepares, rejected_duration
         check()
         key = (start, end)
         if key in cache:
@@ -107,11 +112,14 @@ def plan_npu_segments(
         else:
             if not isinstance(profile, dict) or type(profile.get('fallback')) is not bool:
                 raise NpuPlanningError('frontend returned an invalid NPU profile')
+            ratio = profile.get('snap_ratio')
             if profile['fallback'] is False:
-                ratio = profile.get('snap_ratio')
                 if (not isinstance(ratio, Real) or isinstance(ratio, bool) or not math.isfinite(ratio)
                         or not 0 <= ratio <= APPROVED_MAX_SNAP_RATIO):
                     raise NpuPlanningError('frontend profile exceeds the approved NPU snap guard')
+            elif (isinstance(ratio, Real) and not isinstance(ratio, bool)
+                    and math.isfinite(ratio) and ratio > APPROVED_MAX_SNAP_RATIO):
+                rejected_duration = True
             value = (prepared, profile)
         check()
         cache[key] = value
@@ -170,6 +178,8 @@ def plan_npu_segments(
         return None
 
     plan = solve(0, len(text), 0)
+    if plan is None and rejected_duration:
+        raise NpuDurationProfileUnsupported('no complete approved NPU duration profile was found')
     if plan is None or not 1 <= len(plan) <= limits.max_segments:
         raise NpuPlanningError('no complete approved NPU segmentation was found')
     cursor = 0

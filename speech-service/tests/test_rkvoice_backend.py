@@ -42,6 +42,10 @@ class BindingTests(unittest.TestCase):
             def _cancel(events, stage):
                 cancellations.append((events, stage))
 
+            @staticmethod
+            def _request(text, speaker_id, speed, pitch_shift, options):
+                return options["language"], "z", options["voice"], speed, ()
+
             def _prepare_candidate(self, fragment, language, speed, cancel):
                 prepared_calls.append((fragment, language, speed, cancel))
                 if fragment == text:
@@ -85,6 +89,9 @@ class BindingTests(unittest.TestCase):
                 failed = backend._backend._iter_planned_segments(text, 'zh', .9, cancel)
                 with self.assertRaises(NpuPlanningError):
                     next(failed)
+                with self.assertRaises(NpuPlanningError):
+                    backend.plan(text, voice="zf_xiaobei", speed=.9)
+            backend.plan(text, voice="zf_xiaobei", speed=.9)
             self.assertEqual(len(rendered), 2)
 
     def test_failed_male_voice_preload_cannot_render_default_female_style(self):
