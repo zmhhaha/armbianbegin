@@ -1,6 +1,7 @@
 import copy
 import json
 import os
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -34,7 +35,6 @@ class RoutingConfigTests(unittest.TestCase):
             self.assertEqual(_payload(a, [], {})['model'], 'gpt-6.2-sol')
 
     def test_model_read_timeout_defaults_and_explicit_short_override(self):
-        self.assertTrue(all(alias.timeout_seconds == 600 for alias in self.load().values()))
         for route in self.data['routes'].values():
             route.pop('timeout_seconds')
         self.assertTrue(all(alias.timeout_seconds == 600 for alias in self.load().values()))
@@ -46,6 +46,48 @@ class RoutingConfigTests(unittest.TestCase):
         direct = Alias(name='test', provider='custom', base_url='https://provider.invalid/v1',
                        model='test-model', api_key_env='CUSTOM_API_KEY')
         self.assertEqual(direct.timeout_seconds, 600)
+
+    def test_one_hour_read_timeout_is_explicit_and_scoped_to_one_route(self):
+        before = self.load()
+        for seconds in (600, 600.5, 3600):
+            with self.subTest(seconds=seconds):
+                self.data['routes']['llm-trusted']['timeout_seconds'] = seconds
+                loaded = self.load()
+                self.assertEqual(loaded['llm-trusted'].timeout_seconds, seconds)
+                self.assertEqual(loaded['llm-trusted'].max_retries, before['llm-trusted'].max_retries)
+                for name in loaded.keys() - {'llm-trusted'}:
+                    self.assertEqual(loaded[name], before[name])
+                if seconds != before['llm-trusted'].timeout_seconds:
+                    self.assertNotEqual(loaded['llm-trusted'].revision, before['llm-trusted'].revision)
+
+    def test_deployment_render_preserves_the_single_extended_learning_route(self):
+        service = Path(__file__).parents[1]
+        env = dict(os.environ)
+        env.pop('UPSTREAM', None)
+        rendered = subprocess.check_output([
+            sys.executable, str(service / 'render-deploy.py'), '--image',
+            'registry.invalid/llm-service:latest@sha256:' + '0' * 64,
+        ], text=True, env=env)
+        lines = rendered.splitlines()
+        start = lines.index('  LLM_ALIASES: |') + 1
+        body = []
+        for line in lines[start:]:
+            if not line.startswith('    '):
+                break
+            body.append(line[4:])
+        deployed = json.loads('\n'.join(body))
+        self.assertEqual(deployed, self.data)
+        routes = self.load(deployed)
+        for name, alias in routes.items():
+            self.assertEqual(alias.timeout_seconds, 3600 if name == 'llm-trusted' else 600, name)
+
+    def test_read_timeout_stays_finite_and_bounded_to_one_hour(self):
+        for seconds in (3600.001, 3601, 0, -1, True, False, None, '3600',
+                        float('nan'), float('inf'), -float('inf')):
+            with self.subTest(seconds=seconds):
+                self.data['routes']['llm-trusted']['timeout_seconds'] = seconds
+                with self.assertRaises(ConfigError):
+                    self.load()
 
     def test_rejects_old_missing_unknown_version_and_unknown_reference(self):
         cases = [{'aliases': {}}, {**self.data, 'version': 1}, {**self.data, 'version': 3},
