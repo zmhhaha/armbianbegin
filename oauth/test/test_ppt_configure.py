@@ -17,13 +17,14 @@ SPEC.loader.exec_module(CONFIG)
 
 
 class PptConfigureTests(unittest.TestCase):
-    def test_client_binds_proxy_and_audience_without_rewriting_source(self):
+    def test_client_updates_proxy_without_rewriting_source(self):
         original = CONFIG.TEMPLATE.read_bytes()
         documents = list(yaml.safe_load_all(CONFIG.render_configuration("ppt-test-client")))
         maps = {doc["metadata"]["name"]: doc["data"] for doc in documents}
         self.assertEqual(set(maps), {"ppt-auth", "ppt-oidc"})
         self.assertEqual({doc["metadata"]["namespace"] for doc in documents}, {"ppt-service"})
-        self.assertEqual(maps["ppt-auth"]["OIDC_AUDIENCE"], "ppt-test-client")
+        self.assertEqual(maps["ppt-auth"]["SERVICE_AUTH_ISSUER"], "https://auth.panghuer.top")
+        self.assertNotIn("OIDC_AUDIENCE", maps["ppt-auth"])
         self.assertEqual(tomllib.loads(maps["ppt-oidc"]["oauth2-proxy.cfg"])["client_id"],
                          "ppt-test-client")
         self.assertEqual(maps["ppt-auth"]["ALLOWED_ORIGINS"], "https://ppt-service.panghuer.top")
@@ -37,7 +38,10 @@ class PptConfigureTests(unittest.TestCase):
         self.assertNotIn("INVITATION_EMAILS_FILE", maps["ppt-auth"])
         self.assertNotIn("authenticated_emails_file", proxy)
         self.assertEqual(proxy["provider"], "oidc")
-        self.assertTrue(proxy["pass_authorization_header"])
+        self.assertFalse(proxy["pass_authorization_header"])
+        self.assertTrue(proxy["pass_user_headers"])
+        self.assertFalse(proxy["prefer_email_to_user"])
+        self.assertTrue(proxy["skip_auth_strip_headers"])
         self.assertTrue(proxy["cookie_secure"])
         self.assertEqual(proxy["api_routes"], ["^/api/"])
         self.assertNotIn("INVITATION_SUBJECTS", maps["ppt-auth"])
@@ -99,12 +103,12 @@ class PptConfigureTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "template.yaml"
             text = CONFIG.TEMPLATE.read_text(encoding="utf-8")
-            for modified in [text.replace("OIDC_AUDIENCE: REQUIRED_DEDICATED_PPT_CLIENT_ID",
-                                          "OIDC_AUDIENCE: different"),
+            for modified in [text.replace("SERVICE_AUTH_ISSUER: https://auth.panghuer.top",
+                                          "SERVICE_AUTH_ISSUER: https://different.test"),
                              text.replace("kind: ConfigMap", "kind: Secret", 1),
                              text.replace("namespace: ppt-service", "namespace: ppt-service-test"),
-                             text.replace("  OIDC_ISSUER:", "  INVITATION_SUBJECTS: legacy\n  OIDC_ISSUER:"),
-                             text.replace("  OIDC_ISSUER:", "  INVITATION_EMAILS_FILE: /owner/emails\n  OIDC_ISSUER:"),
+                             text.replace("  SERVICE_AUTH_ISSUER:", "  INVITATION_SUBJECTS: legacy\n  OIDC_ISSUER:"),
+                             text.replace("  SERVICE_AUTH_ISSUER:", "  INVITATION_EMAILS_FILE: /owner/emails\n  OIDC_ISSUER:"),
                              text.replace('email_domains = ["*"]', 'authenticated_emails_file = "/owner/emails"'),
                              text.replace('email_domains = ["*"]', 'email_domains = ["example.com"]')]:
                 source.write_text(modified, encoding="utf-8")

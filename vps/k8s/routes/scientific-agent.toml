@@ -1,0 +1,7 @@
+# Non-secret fragment for the existing scientific-ui proxy in frpc.toml.
+[[proxies]]
+name = "scientific-ui"
+type = "http"
+customDomains = ["scientific-agent.panghuer.top"]
+localIP = "service-auth-ingress.oauth.svc.cluster.local"
+localPort = 8080

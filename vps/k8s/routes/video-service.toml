@@ -5,5 +5,5 @@
 name = "video-service"
 type = "http"
 customDomains = ["video-service.panghuer.top"]
-localIP = "oauth2-proxy-video-workbench.oauth.svc.cluster.local"
-localPort = 4180
+localIP = "service-auth-ingress.oauth.svc.cluster.local"
+localPort = 8080

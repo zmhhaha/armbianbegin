@@ -130,7 +130,7 @@ class PptEntryContracts(unittest.TestCase):
         self.assertEqual(set(data), {'proxies'})
         self.assertEqual(data['proxies'], [{
             'name': 'ppt-service', 'type': 'http', 'customDomains': ['ppt-service.panghuer.top'],
-            'localIP': 'ppt-site.ppt-service.svc.cluster.local', 'localPort': 4180}])
+            'localIP': 'service-auth-ingress.oauth.svc.cluster.local', 'localPort': 8080}])
         self.assertTrue(fragment.isascii())
 
     def test_tunnel_fragment_targets_oauth_and_egress_requires_identity(self):

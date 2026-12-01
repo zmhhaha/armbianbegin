@@ -65,15 +65,17 @@ def render_configuration(client_id, *, template=TEMPLATE):
         auth, oidc = by_name["ppt-auth"]["data"], by_name["ppt-oidc"]["data"]
         proxy = oidc["oauth2-proxy.cfg"]
         parsed_proxy = tomllib.loads(proxy)
-        if (not isinstance(auth.get("OIDC_AUDIENCE"), str)
-                or parsed_proxy.get("client_id") != auth["OIDC_AUDIENCE"]
+        if (set(auth) != {"SERVICE_AUTH_ISSUER", "ALLOWED_ORIGINS"}
+                or auth["SERVICE_AUTH_ISSUER"] != parsed_proxy.get("oidc_issuer_url")
                 or len(CLIENT_LINE.findall(proxy)) != 1
-                or "INVITATION_EMAILS_FILE" in auth
+                or parsed_proxy.get("pass_user_headers") is not True
+                or parsed_proxy.get("prefer_email_to_user") is not False
+                or parsed_proxy.get("skip_auth_strip_headers") is not True
+                or parsed_proxy.get("pass_authorization_header") is not False
                 or "authenticated_emails_file" in parsed_proxy
                 or parsed_proxy.get("email_domains") != ["*"]
-                or "allowed-emails" in oidc or "INVITATION_SUBJECTS" in auth):
+                or set(oidc) != {"oauth2-proxy.cfg"}):
             raise ConfigurationError("invalid_canonical_template")
-        auth["OIDC_AUDIENCE"] = client_id
         oidc["oauth2-proxy.cfg"] = CLIENT_LINE.sub(
             lambda _match: "client_id = " + json.dumps(client_id), proxy)
         return yaml.dump_all(documents, Dumper=PublicConfigDumper,

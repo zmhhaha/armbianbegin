@@ -1,0 +1,206 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: service-auth-ingress
+  namespace: oauth
+data:
+  nginx.conf: |
+    pid /tmp/nginx.pid;
+    worker_processes auto;
+    worker_shutdown_timeout 25s;
+    error_log /dev/stderr warn;
+    events { worker_connections 1024; }
+    http {
+      access_log off;
+      server_tokens off;
+      client_body_temp_path /tmp/client_body;
+      proxy_temp_path /tmp/proxy;
+      fastcgi_temp_path /tmp/fastcgi;
+      uwsgi_temp_path /tmp/uwsgi;
+      scgi_temp_path /tmp/scgi;
+
+      upstream video_browser { server oauth2-proxy-video-workbench.oauth.svc.cluster.local:4180; }
+      upstream video_api { server video-workbench.video-workbench.svc.cluster.local:8089; }
+      upstream scientific_browser { server oauth2-proxy-scientific-agent.oauth.svc.cluster.local:4180; }
+      upstream scientific_api { server ui.scientific-agent.svc.cluster.local:7860; }
+      upstream ppt_browser { server ppt-site.ppt-service.svc.cluster.local:4180; }
+      upstream ppt_api { server ppt-site.ppt-service.svc.cluster.local:8000; }
+
+      # Public /api/v1/ paths use each application's existing API routes.
+      map "$host|$uri" $application_api_path {
+        default "";
+        ~^video-service\.panghuer\.top\|/api/v1(?<video_path>/.*)$ /api$video_path;
+        ~^scientific-agent\.panghuer\.top\|/api/v1(?<scientific_path>/.*)$ /api/v1/research$scientific_path;
+      }
+      map "$host|$uri" $retired_api_path {
+        default 0;
+        ~^video-service\.panghuer\.top\|/api(?:$|/(?!v1/)) 1;
+        ~^scientific-agent\.panghuer\.top\|/api/v1/research(?:/|$) 1;
+      }
+      map $http_authorization $has_authorization {
+        "" 0;
+        default 1;
+      }
+      map "$host|$has_authorization|$uri" $machine_request {
+        default 0;
+        ~^video-service\.panghuer\.top\|1\|/api/v1/ 1;
+        ~^scientific-agent\.panghuer\.top\|1\|/api/v1/ 1;
+        ~^ppt-service\.panghuer\.top\|1\|/api/v1/ 1;
+      }
+      map "$host|$machine_request" $service_upstream {
+        default "";
+        "video-service.panghuer.top|0" video_browser;
+        "video-service.panghuer.top|1" video_api;
+        "scientific-agent.panghuer.top|0" scientific_browser;
+        "scientific-agent.panghuer.top|1" scientific_api;
+        "ppt-service.panghuer.top|0" ppt_browser;
+        "ppt-service.panghuer.top|1" ppt_api;
+      }
+      map $machine_request $service_authorization {
+        default "";
+        1 $http_authorization;
+      }
+      map $machine_request $service_cookie {
+        default $http_cookie;
+        1 "";
+      }
+      map $http_upgrade $upgrade_connection {
+        default upgrade;
+        "" close;
+      }
+
+      server {
+        listen 8080 default_server;
+        location / {
+          if ($retired_api_path) { return 404; }
+          if ($service_upstream = "") { return 421; }
+          if ($application_api_path != "") { rewrite ^ $application_api_path break; }
+          proxy_pass http://$service_upstream;
+          proxy_http_version 1.1;
+          proxy_set_header Host $host;
+          proxy_set_header X-Forwarded-Host $host;
+          proxy_set_header X-Forwarded-Proto https;
+          proxy_set_header X-Forwarded-Port 443;
+          proxy_set_header X-Forwarded-For $remote_addr;
+          proxy_set_header X-Forwarded-User "";
+          proxy_set_header X-Forwarded-Email "";
+          proxy_set_header X-Forwarded-Groups "";
+          proxy_set_header X-Forwarded-Preferred-Username "";
+          proxy_set_header X-Auth-Request-User "";
+          proxy_set_header X-Auth-Request-Email "";
+          proxy_set_header X-Auth-Request-Groups "";
+          proxy_set_header Authorization $service_authorization;
+          proxy_set_header Cookie $service_cookie;
+          proxy_set_header Upgrade $http_upgrade;
+          proxy_set_header Connection $upgrade_connection;
+          proxy_redirect off;
+          proxy_request_buffering off;
+          proxy_buffering off;
+          proxy_buffer_size 64k;
+          proxy_buffers 8 64k;
+          proxy_busy_buffers_size 128k;
+          proxy_connect_timeout 10s;
+          proxy_read_timeout 3600s;
+          proxy_send_timeout 3600s;
+          client_max_body_size 0;
+        }
+      }
+      server {
+        listen 8081;
+        location = /healthz { return 200; }
+      }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: service-auth-ingress
+  namespace: oauth
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: service-auth-ingress}
+  template:
+    metadata:
+      labels: {app: service-auth-ingress}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        runAsGroup: 101
+        fsGroup: 101
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: nginx
+          image: arm-cluster-master:5000/nginx:1.28.0-alpine@sha256:7421a2e532681b2f7c215dc5c3555bd236ca1a40eada822d72c4c0d716ac0d2d
+          command: [nginx, -g, "daemon off;"]
+          ports: [{name: http, containerPort: 8080}, {name: health, containerPort: 8081}]
+          resources:
+            requests: {cpu: 20m, memory: 32Mi}
+            limits: {cpu: 250m, memory: 128Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          readinessProbe:
+            httpGet: {path: /healthz, port: health}
+          livenessProbe:
+            httpGet: {path: /healthz, port: health}
+          volumeMounts:
+            - {name: config, mountPath: /etc/nginx, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: config
+          configMap: {name: service-auth-ingress}
+        - name: tmp
+          emptyDir: {sizeLimit: 32Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: service-auth-ingress
+  namespace: oauth
+spec:
+  selector: {app: service-auth-ingress}
+  ports:
+    - {name: http, port: 8080, targetPort: http}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: service-auth-ingress
+  namespace: oauth
+spec:
+  podSelector: {matchLabels: {app: service-auth-ingress}}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: frpc}}
+          podSelector: {matchLabels: {app: frpc}}
+      ports: [{protocol: TCP, port: 8080}]
+  egress:
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+          podSelector: {matchLabels: {k8s-app: kube-dns}}
+      ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: oauth}}
+          podSelector:
+            matchExpressions:
+              - key: app
+                operator: In
+                values: [oauth2-proxy-video-workbench, oauth2-proxy-scientific-agent]
+      ports: [{protocol: TCP, port: 4180}]
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: video-workbench}}
+          podSelector: {matchLabels: {app.kubernetes.io/name: video-workbench}}
+      ports: [{protocol: TCP, port: 8089}]
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: scientific-agent}}
+          podSelector: {matchLabels: {app: ui}}
+      ports: [{protocol: TCP, port: 7860}]
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ppt-service}}
+          podSelector: {matchLabels: {app.kubernetes.io/name: ppt-site}}
+      ports: [{protocol: TCP, port: 4180}, {protocol: TCP, port: 8000}]

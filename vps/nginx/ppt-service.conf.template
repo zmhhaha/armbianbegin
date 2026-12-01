@@ -27,8 +27,7 @@ server {
     client_max_body_size 26m;
 
     location / {
-        # frps selects the existing HTTP proxy by the original Host header.
-        # It can reach only the OAuth sidecar's Service port, never site:8000.
+        # frps uses the original Host header to select the public service dispatcher.
         proxy_pass http://127.0.0.1:8080;
         proxy_http_version 1.1;
         proxy_set_header Host $host;

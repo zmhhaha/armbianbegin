@@ -1,14 +1,12 @@
 # Canonical public authentication configuration. Credentials belong in Vault.
-# Register the dedicated client. All Casdoor-authenticated users may sign in.
+# Use the existing shared Casdoor web application.
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: ppt-auth
   namespace: ppt-service
 data:
-  OIDC_ISSUER: https://auth.panghuer.top
-  OIDC_JWKS_URL: https://auth.panghuer.top/.well-known/jwks
-  OIDC_AUDIENCE: REQUIRED_DEDICATED_PPT_CLIENT_ID
+  SERVICE_AUTH_ISSUER: https://auth.panghuer.top
   ALLOWED_ORIGINS: https://ppt-service.panghuer.top
 ---
 apiVersion: v1
@@ -22,13 +20,16 @@ data:
     provider = "oidc"
     oidc_issuer_url = "https://auth.panghuer.top"
     redirect_url = "https://ppt-service.panghuer.top/oauth2/callback"
-    client_id = "REQUIRED_DEDICATED_PPT_CLIENT_ID"
+    client_id = "ece3f52410b046fe0952"
     scope = "openid email profile"
     upstreams = ["http://127.0.0.1:8000/"]
     pass_host_header = true
     reverse_proxy = true
     proxy_websockets = true
-    pass_authorization_header = true
+    pass_authorization_header = false
+    pass_user_headers = true
+    prefer_email_to_user = false
+    skip_auth_strip_headers = true
     pass_access_token = false
     email_domains = ["*"]
     api_routes = ["^/api/"]

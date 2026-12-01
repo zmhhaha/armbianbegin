@@ -24,8 +24,7 @@ server {
     large_client_header_buffers 8 32k;
 
     location / {
-        # frps routes the original Host to the existing OAuth proxy on 4180.
-        # The workbench's internal port 8089 is never an FRP target.
+        # frps uses the original Host header to select the public service dispatcher.
         proxy_pass http://127.0.0.1:8080;
         proxy_http_version 1.1;
         proxy_set_header Host $host;

@@ -1,5 +1,4 @@
-# Allow the existing FRP connector to reach only the video OAuth proxy.
-# The workbench and its session Redis keep their current private policies.
+# Allow the tunnel connector and public API dispatcher to reach the video OAuth proxy.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -18,6 +17,12 @@ spec:
           podSelector:
             matchLabels:
               app: frpc
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: oauth
+          podSelector:
+            matchLabels:
+              app: service-auth-ingress
       ports:
         - protocol: TCP
           port: 4180

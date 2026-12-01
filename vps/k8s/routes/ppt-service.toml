@@ -5,5 +5,5 @@
 name = "ppt-service"
 type = "http"
 customDomains = ["ppt-service.panghuer.top"]
-localIP = "ppt-site.ppt-service.svc.cluster.local"
-localPort = 4180
+localIP = "service-auth-ingress.oauth.svc.cluster.local"
+localPort = 8080

@@ -1,0 +1,11 @@
+.venv/
+.cache/
+.state/
+.image/
+models/
+vendor/
+lib/
+experiments/
+evidence/
+__pycache__/
+*.pyc
