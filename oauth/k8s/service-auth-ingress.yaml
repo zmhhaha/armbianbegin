@@ -26,9 +26,11 @@ data:
       upstream ppt_browser { server ppt-site.ppt-service.svc.cluster.local:4180; }
       upstream ppt_api { server ppt-site.ppt-service.svc.cluster.local:8000; }
 
-      # Public /api/v1/ paths use each application's existing API routes.
+      # Rewrite public /api/v1/ paths for applications with older internal paths.
       map "$host|$uri" $application_api_path {
         default "";
+        # Formal shot previews already use the versioned Workbench media route.
+        ~^video-service\.panghuer\.top\|/api/v1/production-runs/[^/]+/shot-previews/[^/]+/video$ "";
         ~^video-service\.panghuer\.top\|/api/v1(?<video_path>/.*)$ /api$video_path;
         ~^scientific-agent\.panghuer\.top\|/api/v1(?<scientific_path>/.*)$ /api/v1/research$scientific_path;
       }
