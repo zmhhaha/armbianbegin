@@ -13,9 +13,9 @@ data:
     pass_host_header = true
     set_xauthrequest = true
     request_logging = false
-    # Expired background API calls return 401 instead of starting OAuth flows.
-    # Authentication still applies; only the unauthenticated response changes.
-    api_routes = ["^/api/"]
+    # Background API and plugin reload requests need a fresh top-level login
+    # after a 401. Redirecting every reload starts a new OAuth flow.
+    api_routes = ["^/api/", "^/plugins(/events)?/?([?]|$)"]
     authenticated_emails_file = "/owner/emails"
     scope = "openid email profile"
     cookie_name = "__Host-dsh"

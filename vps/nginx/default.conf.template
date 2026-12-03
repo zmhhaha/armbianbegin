@@ -12,6 +12,14 @@ map $http_upgrade $connection_upgrade {
     ''      close;
 }
 
+map "$host|$uri" $dsh_plugin_cache_bypass {
+    default 0;
+    "dsh.${BASE_DOMAIN}|/plugins" 1;
+    "dsh.${BASE_DOMAIN}|/plugins/" 1;
+    "dsh.${BASE_DOMAIN}|/plugins/events" 1;
+    "dsh.${BASE_DOMAIN}|/plugins/events/" 1;
+}
+
 server {
     listen 80;
     listen [::]:80;
@@ -61,6 +69,8 @@ server {
 
         proxy_cache            static_cache;
         proxy_cache_key        "$host$request_uri";
+        proxy_cache_bypass     $dsh_plugin_cache_bypass;
+        proxy_no_cache         $dsh_plugin_cache_bypass;
         proxy_cache_valid      200 14d;
         proxy_cache_use_stale  error timeout updating http_500 http_502 http_503 http_504;
         proxy_cache_background_update on;
