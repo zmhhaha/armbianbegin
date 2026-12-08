@@ -2,6 +2,8 @@
 
 Speech 在 `speech-service` 命名空间的 ARM64 节点 `orangepi5-max-server1` 运行。单副本应用以 `Recreate` 策略独占一个 `panghuer.top/rknpu` 资源。设备插件将同一加速器的 DRM 节点和 DMA 堆作为一组交给容器。客户端通过 ClusterIP 访问 `http://speech-service.speech-service.svc.cluster.local/v1`。调用方 Pod 使用 `speech-client=true` 标签并挂载 Bearer 凭据。网络策略关闭服务出站访问。[接口和音色说明](API.md)
 
+[历史验收记录](VALIDATION.md) · [后续验证](NEXT_STEPS.md)
+
 ## 已核验的运行版本
 
 2026-12-02 核对时，下列两个 Pod 都已就绪，实际运行摘要与工作负载注解相符。应用 Pod 内九个 `speech_service/*.py` 文件与主线提交 `a00e79d8754a7747d5ac62f0bc9c322704629237` 对应文件的 SHA256 全部相同。

@@ -1,6 +1,6 @@
 # 内部语音 API
 
-默认中文男声继续使用云健`zm_yunjian`。支持管理员明确启用的八个中文音色：男声云健、云希、云夏、云扬，女声晓贝、晓妮、晓晓、晓伊。中文名是本服务显示标签，官方ID不变；实际可选项以启动校验成功后的`GET /v1/voices`为准。发布身份和真实合成证据见 [VALIDATION.md](https://github.com/zmhhaha/armbianbegin/blob/0c142687e6a2e9d39fd1bdc6c28abf362436ce7e/speech-service/VALIDATION.md)，增加音色不代表用户认可自然度。
+默认中文男声继续使用云健`zm_yunjian`。支持管理员明确启用的八个中文音色：男声云健、云希、云夏、云扬，女声晓贝、晓妮、晓晓、晓伊。中文名是本服务显示标签，官方ID不变；实际可选项以启动校验成功后的`GET /v1/voices`为准。历史合成验收和试听反馈见 [VALIDATION.md](VALIDATION.md)。
 
 当前服务已部署在 K8s namespace `speech-service`、节点 `orangepi5-max-server1`。原版视频 SpeechClient 的 base URL 填 `http://speech-service.speech-service.svc.cluster.local/v1`，model 为 `kokoro-rk3588`，voice 为 `zm_yunjian`。客户端 Pod 需带 `speech-client=true` 标签，并以受管理方式挂载 Bearer 凭据；服务无出站网络。发布身份、设备插件及操作步骤见 [DEPLOYMENT.md](DEPLOYMENT.md)。
 
