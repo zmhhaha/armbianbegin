@@ -90,6 +90,11 @@ class MixedPronunciation(unittest.TestCase):
         self.assertEqual(self.english_calls, ["don't", "DeepSeek-Harness", "S D K"])
         self.assertEqual(result, "<don't>  <DeepSeek-Harness> / <S D K>!")
 
+    def test_chinese_single_quotation_marks_are_normalized_for_speech(self):
+        self.factory()("z")("先说‘你好’，再读 can’t 和‘SDK’。")
+        self.assertEqual(self.normalized, ["先说“你好”，再读 can’t 和“SDK”。"])
+        self.assertEqual(self.english_calls, ["can’t", "S D K"])
+
     def test_spelling_policy_is_limited_to_two_or_more_uppercase_ascii_letters(self):
         self.factory()("z")("A API Api api iPhone AC")
         self.assertEqual(self.english_calls, ["A", "A P I", "Api", "api", "iPhone", "A C"])

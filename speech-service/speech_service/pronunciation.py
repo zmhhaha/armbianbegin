@@ -15,6 +15,7 @@ from typing import Callable
 POLICY_ID = "kokoro-v10-zh-legacy-explicit-english-v1"
 ACRONYM_POLICY = "ascii-uppercase-2plus-spell-letters"
 LATIN_WORD = re.compile(r"[A-Za-z]+(?:['’\-][A-Za-z]+)*")
+DECORATIVE_SINGLE_QUOTE = re.compile(r"‘|(?<![A-Za-z])’|’(?![A-Za-z])")
 
 
 def _load_components():
@@ -88,7 +89,11 @@ def make_mixed_chinese_g2p_factory(
         def call(text: str) -> str:
             if not isinstance(text, str) or not text.strip():
                 raise ValueError("text must be non-empty")
-            normalized = normalize(text)
+            # Misaki's Chinese text normalizer handles double quotation marks.
+            # Keep typographic apostrophes inside Latin words for English G2P.
+            speech_text = DECORATIVE_SINGLE_QUOTE.sub(
+                lambda mark: '“' if mark[0] == '‘' else '”', text)
+            normalized = normalize(speech_text)
             if not isinstance(normalized, str) or not normalized.strip():
                 raise ValueError("Chinese normalization returned empty or invalid text")
             parts, end = [], 0
