@@ -1,5 +1,5 @@
 # ============================================================
-#  Static 文件 PVC — 收款码图片等静态资源（仅 main-portal）
+#  Static 文件 PVC — 收款码图片和共享字体（仅 main-portal）
 #  其他门户（agent/game）通过 URL 引用的方式读取
 #  用法: kubectl apply -f static-pvc.yaml
 # ============================================================
@@ -35,19 +35,36 @@ spec:
           - sh
           - -c
           - |
-            echo "Copying static files to PVC..."
-            cp -v /src/*.jpg /pvc/
-            echo "Done:"
-            ls -la /pvc/
+            set -eu
+            sha=b76b0433203017ca80401b2ee0dd69350349871c4b19d504c34dbdd80541690a
+            src=/src/fonts/$sha
+            dest=/pvc/fonts/$sha
+            font=NotoSansCJK-Regular.ttc
+            for file in /src/*.jpg "$src/$font" "$src/LICENSE"; do
+              test -f "$file" && test -s "$file" && ! test -L "$file" || exit 1
+            done
+            printf '%s  %s\n' "$sha" "$src/$font" | sha256sum -c -
+            cp /src/*.jpg /pvc/
+            mkdir -p "$dest"
+            cp "$src/LICENSE" "$dest/.LICENSE.tmp"
+            mv -f "$dest/.LICENSE.tmp" "$dest/LICENSE"
+            if ! printf '%s  %s\n' "$sha" "$dest/$font" | sha256sum -c - >/dev/null 2>&1; then
+              cp "$src/$font" "$dest/.$font.tmp"
+              printf '%s  %s\n' "$sha" "$dest/.$font.tmp" | sha256sum -c -
+              mv -f "$dest/.$font.tmp" "$dest/$font"
+            fi
+            chmod 0444 "$dest/$font" "$dest/LICENSE"
         volumeMounts:
         - name: src
           mountPath: /src
+          readOnly: true
         - name: dest
           mountPath: /pvc
       volumes:
       - name: src
         hostPath:
           path: /root/armbianbegin/static_resource
+          type: Directory
       - name: dest
         persistentVolumeClaim:
           claimName: static-files
