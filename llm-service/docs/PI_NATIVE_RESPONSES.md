@@ -2,7 +2,7 @@
 
 Pi 0.73 读取图片后，会将工具结果编码成 `function_call_output.output` 数组，包含文字说明和内嵌图片。原公共入口先将 Responses 历史转换为 Chat，再由原生上游适配器转回 Responses；Chat 的工具结果不能表达图片，这条路径会拒绝第二次模型请求。assistant 的 `phase` 也不应在原生上游路径中消失。
 
-本补丁只修复 Pi 当前需要的历史传递，不增加 Hermes 的 `reasoning`、`include`、`parallel_tool_calls` 请求字段，也不改变模型、凭据、别名或路由配置。
+历史回放与顶层生成设置分别校验。视频 Pi 可在解析到 `custom` 的可信原生 Responses 路由上指定 `reasoning.effort`。网关把应用别名 `ultra` 和原生值 `max` 均作为 `max` 发送，保留上游返回的实际档位。省略时沿用原请求。其他 reasoning 设置、`include` 和 `parallel_tool_calls` 仍不开放。
 
 后续 Pi 真实候选还观察到：即使客户端未请求 reasoning，原生上游仍可能返回 reasoning 输出项，Pi 将其保存为 thinking signature 并在下一轮完整回放。它属于已有历史数据，不是新增顶层 reasoning 生成设置。丢弃它会改变上下文；不接受它则会在前置校验中拒绝后续请求。
 

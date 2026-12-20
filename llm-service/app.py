@@ -14,11 +14,11 @@ import os
 import time
 from collections import defaultdict, deque
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import FastAPI, Header, HTTPException, Response
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from auth import resolve, token_map
 from config import (ALLOWED_PARAMS, TRUSTED_MAX_OUTPUT_TOKENS, ConfigError,
@@ -106,6 +106,12 @@ class ChatRequest(BaseModel):
     stream: bool = False
 
 
+class ResponsesReasoning(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    effort: Literal["ultra", "max"]
+
+
 class ResponsesRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -118,8 +124,16 @@ class ResponsesRequest(BaseModel):
     tools: list[dict[str, Any]] | None = Field(default=None, max_length=32)
     tool_choice: str | dict[str, Any] | None = None
     text: dict[str, Any] | None = None
+    reasoning: ResponsesReasoning | None = None
     stream: bool = False
     store: bool = False
+
+    @field_validator("reasoning")
+    @classmethod
+    def validate_reasoning(cls, value):
+        if value is None:
+            raise ValueError("omit reasoning or supply an effort")
+        return value
 
 
 def authorize(authorization: str | None) -> str:
@@ -471,10 +485,18 @@ async def responses(request: ResponsesRequest, response: Response,
     alias = ALIASES[request.model]
     native_body = None
     try:
-        body = request.model_dump(exclude_none=True)
+        # Keep this native option out of the shared Chat parameter adapter.
+        body = request.model_dump(exclude_none=True, exclude={"reasoning"})
+        if request.reasoning is not None and (
+            alias.upstream != "custom" or alias.tier != "trusted" or alias.wire_api != "responses"
+        ):
+            raise ResponsesRequestError("reasoning requires a trusted custom Responses route")
         if alias.wire_api == 'responses':
             messages, params = prepare_native(body)
             native_body = body
+            if request.reasoning is not None:
+                # Pi's "ultra" is an application alias for the provider's "max".
+                native_body["reasoning"] = {"effort": "max"}
         else:
             messages, params = to_chat_request(body)
         internal = ChatRequest(model=request.model, messages=messages, stream=request.stream, **params)

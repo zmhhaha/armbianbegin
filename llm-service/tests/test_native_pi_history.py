@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import json
+from dataclasses import replace
 from unittest.mock import patch
 import unittest
 
@@ -40,6 +41,61 @@ class NativePiHistoryTests(unittest.TestCase):
     setUp = api_test_support.PublicResponsesApiTests.setUp
     transport = api_test_support.PublicResponsesApiTests.transport
     post = api_test_support.PublicResponsesApiTests.post
+
+    def test_custom_trusted_effort_maps_only_the_request_and_preserves_native_history(self):
+        final = native_response()
+        final['reasoning'] = {'effort': 'max', 'summary': None}
+        raw = native_sse({'type': 'response.completed', 'response': final})
+        for alias in ('llm-trusted', 'custom-trusted'):
+            for effort in ('ultra', 'max'):
+                for stream in (False, True):
+                    reply = (httpx.Response(200, content=raw, headers={'content-type': 'text/event-stream'})
+                             if stream else httpx.Response(200, json=final))
+                    with self.subTest(alias=alias, effort=effort, stream=stream), self.transport(lambda _: reply):
+                        result = self.post(alias, input=pi_history(), stream=stream, reasoning={'effort': effort})
+                        self.assertEqual(result.status_code, 200, result.text)
+                        url, body = self.requests[-1]
+                        self.assertTrue(url.endswith('/v1/responses'))
+                        self.assertEqual(body['reasoning'], {'effort': 'max'})
+                        self.assertEqual(body['input'], pi_history())
+                        self.assertEqual(body['stream'], stream)
+                        self.assertFalse(body['store'])
+                        self.assertEqual(decoded_events(result)[-1]['response'] if stream else result.json(), final)
+        with self.transport(lambda _: httpx.Response(200, json=native_response())):
+            result = self.post()
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertNotIn('reasoning', self.requests[-1][1])
+        self.assertNotIn('reasoning', result.json())
+
+    def test_effort_rejects_invalid_shapes_and_other_public_fields_before_forwarding(self):
+        with self.transport(lambda _: self.fail('unsupported reasoning reached upstream')):
+            for value in (None, 'ultra', [], {}, {'effort': None}, {'effort': 1}, {'effort': 'ULTRA'},
+                          {'effort': 'high'}, {'effort': 'max', 'summary': 'auto'},
+                          {'effort': 'ultra', 'provider': 'other'}):
+                with self.subTest(value=value):
+                    result = self.post(reasoning=value)
+                    self.assertEqual(result.status_code, 422, result.text)
+            for extra in ({'store': True}, {'include': []}, {'reasoning_effort': 'max'}):
+                result = self.post(reasoning={'effort': 'ultra'}, **extra)
+                self.assertIn(result.status_code, (400, 422), result.text)
+            result = self.client.post('/v1/chat/completions', headers=self.headers, json={
+                'model': 'custom-trusted', 'messages': [{'role': 'user', 'content': 'test'}],
+                'reasoning': {'effort': 'max'}})
+            self.assertEqual(result.status_code, 422, result.text)
+        self.assertFalse(self.requests)
+
+    def test_effort_requires_resolved_custom_trusted_native_route(self):
+        routes = dict(self.module.ALIASES)
+        routes['llm-trusted'] = replace(routes['llm-trusted'], upstream='other')
+        routes['custom-trusted'] = replace(routes['custom-trusted'], wire_api='chat_completions')
+        with patch.object(self.module, 'ALIASES', routes), self.transport(
+                lambda _: self.fail('reasoning reached an unauthorized route')):
+            for alias in ('llm-guarded', 'custom-guarded', 'llm-trusted', 'custom-trusted', 'deepseek-trusted'):
+                for effort in ('ultra', 'max'):
+                    with self.subTest(alias=alias, effort=effort):
+                        result = self.post(alias, reasoning={'effort': effort})
+                        self.assertEqual(result.status_code, 400, result.text)
+        self.assertFalse(self.requests)
 
     def test_native_pi_tool_image_history_and_parameters_are_lossless(self):
         fields = {'input': pi_history(), 'instructions': 'Review only the recorded preview.',
