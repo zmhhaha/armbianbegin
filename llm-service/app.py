@@ -112,6 +112,9 @@ class ResponsesReasoning(BaseModel):
     effort: Literal["ultra", "max"]
 
 
+CUSTOM_RESPONSES_MAX_OUTPUT_TOKENS = 65_536
+
+
 class ResponsesRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -120,7 +123,7 @@ class ResponsesRequest(BaseModel):
     instructions: str | None = None
     temperature: float | None = Field(default=None, ge=0, le=2)
     top_p: float | None = Field(default=None, ge=0, le=1)
-    max_output_tokens: int | None = Field(default=None, ge=1, le=TRUSTED_MAX_OUTPUT_TOKENS)
+    max_output_tokens: int | None = Field(default=None, ge=1, le=CUSTOM_RESPONSES_MAX_OUTPUT_TOKENS)
     tools: list[dict[str, Any]] | None = Field(default=None, max_length=32)
     tool_choice: str | dict[str, Any] | None = None
     text: dict[str, Any] | None = None
@@ -483,17 +486,23 @@ async def responses(request: ResponsesRequest, response: Response,
     if request.model not in ALIASES:
         raise HTTPException(400, f"unknown model alias: {request.model}")
     alias = ALIASES[request.model]
+    trusted_custom = alias.upstream == "custom" and alias.tier == "trusted" and alias.wire_api == "responses"
+    large_budget = request.max_output_tokens is not None and request.max_output_tokens > TRUSTED_MAX_OUTPUT_TOKENS
+    if large_budget and not trusted_custom:
+        raise HTTPException(422, f"max_output_tokens above {TRUSTED_MAX_OUTPUT_TOKENS} requires trusted custom Responses")
     native_body = None
     try:
         # Keep this native option out of the shared Chat parameter adapter.
         body = request.model_dump(exclude_none=True, exclude={"reasoning"})
-        if request.reasoning is not None and (
-            alias.upstream != "custom" or alias.tier != "trusted" or alias.wire_api != "responses"
-        ):
+        if request.reasoning is not None and not trusted_custom:
             raise ResponsesRequestError("reasoning requires a trusted custom Responses route")
         if alias.wire_api == 'responses':
             messages, params = prepare_native(body)
             native_body = body
+            if large_budget:
+                # The route and ResponsesRequest already validated this native budget.
+                # Preserve it on the wire and keep the Chat guard view at its own cap.
+                params.pop("max_tokens")
             if request.reasoning is not None:
                 # Pi's "ultra" is an application alias for the provider's "max".
                 native_body["reasoning"] = {"effort": "max"}

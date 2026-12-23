@@ -194,7 +194,7 @@ kubectl exec -n vault vault-0 -- vault kv put secret/llm-service/callers \
 
 | 类别 | 给谁用 | 策略 |
 |---|---|---|
-| **`trusted`** | content 生成、RAG、**内部机器对话** | 允许支持的函数工具和结构化输出；显式 `max_output_tokens` ≤ 32768、规范化后消息 ≤ 200 |
+| **`trusted`** | content 生成、RAG、**内部机器对话** | 支持函数工具和结构化输出。显式 `max_output_tokens` 在 custom 原生 Responses 上限为 65536，其他上游为 32768。规范化后最多 200 条消息 |
 | **`guarded`** | **用户会写 prompt** 的对话型 Agent | 禁 `tools` / `tool_choice` / `text.format`；显式 `max_output_tokens` ≤ 2048、规范化后消息 ≤ 60 |
 
 新格式的每条路由必须显式指定 tier，缺少档位会报配置错误。
@@ -252,16 +252,9 @@ custom 使用原生 Responses 输出和 typed SSE；DeepSeek 转换为相同的�
 
 ### 档位上限的真实语义
 
-`max_tokens_cap` 校验最终合并参数（包括路由 defaults 和请求参数），`max_messages` 始终校验消息数量：
+只有请求 `/v1/responses`、路由解析为 trusted 档的 custom 原生 Responses，且调用方显式设置 `max_output_tokens` 时，才可申请最高 65536。该规则与推理强度独立。它适用于 `custom-trusted`，也适用于当前上游为 custom 的 `llm-trusted`。切换上游后按新路由校验，超限请求直接拒绝。
 
-```python
-if request.max_tokens and request.max_tokens > policy["max_tokens_cap"]:
-    raise HTTPException(400, ...)
-```
-
-所以它约束的是「**调用方不许向服务索要更多**」，**不是**「服务最多给这么多」。
-调用方不传 `max_output_tokens` 且路由 defaults 没有 `max_tokens` 时，服务不会额外注入预算，使用上游默认值。
-trusted 的 32768 是显式请求上限，不是新的默认生成预算；原有路由默认值和调用方显式设置的 8192 均保留。旧 Chat 入口的 `max_tokens` 使用同一上限，guarded 仍为 2048。
+其他 trusted 请求、旧 Chat 的 trusted 请求及 trusted 路由默认值的上限仍为 32768。guarded 仍为 2048。省略预算且路由未设置默认值时使用上游默认值。网关校验申请值，调用方应按上游返回的实际用量记账。
 
 这个区别在两个方向上都有后果：
 

@@ -23,7 +23,7 @@
 | 别名 | tier | 能力 | 给谁用 |
 |---|---|---|---|
 | `llm-guarded` | guarded | **禁** `tools` / `tool_choice` / `text.format`；显式 `max_output_tokens` ≤ 2048、规范化消息 ≤ 60 | 用户能自己写 prompt 的对话型服务 |
-| `llm-trusted` | trusted | 支持的函数工具与结构化输出；显式 `max_output_tokens` ≤ 32768、规范化消息 ≤ 200 | 服务端生成、RAG、函数调用、内部机器对话 |
+| `llm-trusted` | trusted | 支持函数工具与结构化输出。显式 `max_output_tokens` 在 custom 原生 Responses 上限为 65536，其他上游为 32768。规范化后最多 200 条消息 | 服务端生成、RAG、函数调用、内部机器对话 |
 | `openai-trusted` | trusted | 同 trusted | **预留**：Vault 里只有一个占位 key，点名会带着它打到 OpenAI 拿 401 |
 
 **普通业务的默认判断标准：用户能不能左右这段 prompt？**
@@ -345,7 +345,9 @@ Responses 不以 Chat 的 `[DONE]` 作为完成标志。流已建立后的 HTTP 
 
 `usage` 使用 `input_tokens`、`output_tokens`、`total_tokens`，并带缓存与推理 token 详情。网关 `/v1/usage` 的汇总仍使用 `prompt_tokens` / `completion_tokens`。DeepSeek 的私有 `reasoning_content` 不会被拼成正文。
 
-显式 `max_output_tokens` 的上限为 guarded 2048、trusted 32768；旧 Chat 入口的 `max_tokens` 使用同一上限。上限提高不改变路由默认值或调用方已有的显式预算。它同时覆盖推理和正文；预算耗尽时可能没有正文，终态为 `incomplete`，原因是 `max_output_tokens`。不要仅凭 HTTP 200 判断长文生成成功。省略预算且路由 defaults 没有默认值时使用上游默认预算；省略预算不是成本上限。
+原生 Responses 的 trusted custom 路由允许显式申请最高 65536 个输出 token，与 `reasoning.effort` 独立。其他 trusted 路由与旧 Chat 入口的 trusted 请求仍为 32768，guarded 仍为 2048。路由默认值保持不变。省略预算且路由未设默认值时使用上游默认预算。
+
+输出预算涵盖推理和正文。预算耗尽时可能没有正文，终态为 `incomplete`，原因是 `max_output_tokens`。请核对响应终态和实际用量，HTTP 200 本身无法确认长文是否完整。
 
 模型响应读取等待默认 600 秒，路由 `timeout_seconds` 可显式设置为 1–3600 秒，未配置时仍为 600 秒。仓库部署配置仅对 `llm-trusted` 显式使用 3600 秒。连接、写入和连接池等待分别最多 10、60、30 秒，其他阶段同步取路由值与各自上限的较小值；流式和非流式使用相同的 I/O 配置。流式连接在首次可转发内容前还使用同值的绝对截止时间，包含状态事件预读，并由所有重试共享；开始转发后，读取空闲等待限制仍然有效。整次生成与业务任务仍受调用方独立的截止时间约束；客户端应为慢响应预留相应等待时间，缓冲型代理也需要协调自身的等待上限。
 

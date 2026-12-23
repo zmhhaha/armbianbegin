@@ -137,12 +137,37 @@ class PublicResponsesApiTests(unittest.TestCase):
                     self.assertEqual(observed, answer)
         self.assertEqual(len(self.requests), 8)
 
-    def test_output_budget_above_shared_limit_never_reaches_upstream(self):
+    def test_large_budget_preserved_for_trusted_custom_responses_only(self):
+        for alias in ("custom-trusted", "llm-trusted"):
+            for stream in (False, True):
+                result_body = native_response("OK")
+                response = (httpx.Response(200, json=result_body) if not stream else
+                    httpx.Response(200, content=native_sse({"type": "response.completed", "response": result_body}),
+                                   headers={"content-type": "text/event-stream"}))
+                with self.subTest(alias=alias, stream=stream), self.transport(lambda _: response):
+                    fields = {"reasoning": {"effort": "ultra"}} if stream else {}
+                    result = self.post(alias, max_output_tokens=65536, stream=stream, **fields)
+                    self.assertEqual(result.status_code, 200, result.text)
+                    url, body = self.requests[-1]
+                    self.assertTrue(url.endswith("/v1/responses"))
+                    self.assertEqual(body["max_output_tokens"], 65536)
+                    self.assertNotIn("max_tokens", body)
+                    self.assertEqual(body.get("reasoning"), {"effort": "max"} if stream else None)
+
+    def test_oversized_or_untrusted_budgets_never_reach_upstream(self):
         with self.transport(lambda _: self.fail("oversized output budget reached upstream")):
-            for api in ("responses", "chat"):
-                with self.subTest(api=api):
-                    result = self.post_budget(api, "llm-trusted", 32769)
+            for api, alias, budget in (
+                ("responses", "llm-trusted", 65537), ("responses", "custom-trusted", 65537),
+                ("responses", "custom-guarded", 65536), ("responses", "deepseek-trusted", 32769),
+                ("chat", "llm-trusted", 32769), ("chat", "custom-trusted", 65536),
+            ):
+                with self.subTest(api=api, alias=alias, budget=budget):
+                    result = self.post_budget(api, alias, budget)
                     self.assertEqual(result.status_code, 422, result.text)
+            with patch.dict(os.environ, {"LLM_ALIASES": json.dumps({**self.routing, "active_upstream": "deepseek"})}):
+                routes, _ = load_config()
+                with patch.object(self.module, "ALIASES", routes):
+                    self.assertEqual(self.post("llm-trusted", max_output_tokens=65536).status_code, 422)
         self.assertFalse(self.requests)
 
     def test_larger_trusted_cap_does_not_raise_guarded_output_budget(self):
